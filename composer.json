@@ -1,0 +1,31 @@
+{
+  "name": "betocampoy/champs-sdk-conta-azul",
+  "description": "SDK PHP da Champs para a API do Conta Azul: OAuth com rotação do refresh token, lançamentos financeiros, baixas, catálogos (contas, categorias, centros de custo), pessoas e saldos. Sem regra de negócio de nenhuma aplicação.",
+  "type": "library",
+  "license": "MIT",
+  "keywords": ["conta azul", "contaazul", "financeiro", "erp", "champs"],
+  "authors": [
+    {
+      "name": "Beto Campoy"
+    }
+  ],
+  "require": {
+    "php": ">=8.2",
+    "symfony/http-client": "^6.4 || ^7.0"
+  },
+  "require-dev": {
+    "phpunit/phpunit": "^11.0"
+  },
+  "autoload": {
+    "psr-4": {
+      "BetoCampoy\\Champs\\ContaAzulSdk\\": "src/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "BetoCampoy\\Champs\\ContaAzulSdk\\Tests\\": "tests/"
+    }
+  },
+  "minimum-stability": "stable",
+  "prefer-stable": true
+}
