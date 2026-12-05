@@ -181,6 +181,54 @@ Todas estendem `ContaAzulException`. O que fazer com cada uma:
 
 `ApiException::getHttpStatus()` e `getResponseBody()` ajudam no log. Mensagens nunca trazem token.
 
+## Envio sem duplicar (`Envio\`)
+
+Desde a v0.2.0. Passo a passo em [`guia-integracao-symfony.md`](guia-integracao-symfony.md) §7.
+
+### `SituacaoEnvio` (enum, valores em minúsculas)
+
+`PENDENTE`, `ENVIANDO` (gravado antes do POST), `LANCADO`, `BAIXADO`, `BLOQUEADO` (a aplicação não
+consegue montar, ex. falta de-para; o Orquestrador nunca põe), `ERRO` (4xx), `VERIFICAR` (pode ter
+sido criado), `PERDIDO` (cancelado: perda lá), `ACAO_MANUAL` (duplicata ou apagado lá).
+`exigeConferencia()`: ENVIANDO ou VERIFICAR.
+
+### `RegistroEnvioInterface` (a aplicação implementa)
+
+- `getReferenciaExterna()`, `getSituacao()`, `getLancamentoId()`, `getParcelaId()`, `getBaixaId()`,
+  `getUltimoEnvioEm()`.
+- `marcarEnviando(\DateTimeImmutable $em)`: situação ENVIANDO e a hora.
+- `registrarRemoto(?$lancamentoId, ?$parcelaId, ?$baixaId)`: ids do Conta Azul (`$baixaId` null depois
+  de excluir a baixa).
+- `mudarSituacao(SituacaoEnvio $situacao, ?string $erro = null)`: `$erro` null limpa o último erro.
+
+### `GravadorEnvioInterface` (a aplicação implementa)
+
+`gravar(RegistroEnvioInterface $registro)`: grava na hora (ex. `flush()`). Chamado depois de cada
+mudança, inclusive entre `marcarEnviando()` e o POST.
+
+### `Orquestrador`
+
+`new Orquestrador(ContaAzulInterface $conta, GravadorEnvioInterface $gravador, int $carenciaSegundos = 600, ?\Closure $agora = null)`.
+Todos devolvem a `SituacaoEnvio` em que o registro ficou.
+
+| Método | Notas |
+|---|---|
+| `lancar(RegistroEnvioInterface, NovoLancamento)` | A `referenciaExterna` do lançamento tem de ser a do registro (`\InvalidArgumentException`). Já tem parcela, ACAO_MANUAL ou PERDIDO → não faz nada |
+| `verificar(RegistroEnvioInterface, CriterioBusca)` | Busca pelo vencimento (todas as páginas), filtra pelo valor e lê cada candidata para comparar o `codigoReferencia` |
+| `baixar(RegistroEnvioInterface, NovaBaixa)` | Sem parcela → `\LogicException`. Parcela com baixa lá → só registra. Parcela como perda → ACAO_MANUAL |
+| `alterar(RegistroEnvioInterface, \Closure(Parcela): ?AlteracaoParcela)` | A situação final segue a parcela devolvida (BAIXADO, LANCADO, PERDIDO) |
+| `cancelar(RegistroEnvioInterface, \DateTimeInterface $data, ?CriterioBusca)` | Envio incerto sem critério → `\LogicException` |
+
+Exceções que sobem (o registro volta para onde estava, com o motivo): `RateLimitException`,
+`AuthenticationException`, `ReautorizacaoNecessariaException`, `CredenciaisInvalidasException`.
+Rede e 5xx: no `lancar()` viram VERIFICAR; nos outros, o registro fica como estava, com o erro (a
+próxima chamada lê a parcela de novo).
+
+### `CriterioBusca`
+
+`new CriterioBusca(TipoLancamento $tipo, \DateTimeImmutable $vencimento, int $centavos)` ou
+`CriterioBusca::doLancamento(NovoLancamento)` (a primeira parcela).
+
 ## Utilitários (`Support\`)
 
 - `SugestaoDePara::sugerir(string $nomeLocal, array<id, nome> $opcoes): ?string`: nome igual
@@ -201,3 +249,7 @@ Todas estendem `ContaAzulException`. O que fazer com cada uma:
   `$executarAntes`, a operação acontece e a resposta "se perde".
 - Valida como a API: ids inexistentes → `ValidationException`; `versao` desatualizada no
   `alterarParcela()` → `ValidationException`.
+
+`RegistroEnvioEmMemoria`: `RegistroEnvioInterface` e `GravadorEnvioInterface` ao mesmo tempo, com
+propriedades públicas (`$situacao`, `$parcelaId`, `$erro`, `$tentativas`...) e `$gravadas` (a situação
+em cada gravação, para conferir que ENVIANDO foi gravado antes do POST).

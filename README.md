@@ -36,7 +36,7 @@ O pacote vem do GitHub, por tag:
   "repositories": [
     { "type": "vcs", "url": "https://github.com/betocampoy/champs-sdk-conta-azul.git" }
   ],
-  "require": { "betocampoy/champs-sdk-conta-azul": "^0.1" }
+  "require": { "betocampoy/champs-sdk-conta-azul": "^0.2" }
 }
 ```
 
@@ -141,6 +141,10 @@ de filtro de busca. Quem garante é a aplicação:
    "verificar", procure com `buscarParcelas()` (vencimento, valor, descrição) e confirme pelo
    `codigoReferencia` de `parcela($id)` antes de criar de novo. **Nunca repita o POST às cegas.**
 4. Criado e não baixado (falha entre as duas chamadas) é estado normal: retome pela baixa.
+
+`Envio\Orquestrador` faz esse fluxo (lançar, conferir, baixar, alterar, cancelar) sobre um registro
+que a aplicação implementa (`Envio\RegistroEnvioInterface`); ver o
+[guia, §7](docs/guia-integracao-symfony.md#7-enviar-sem-duplicar-o-registro-de-envio-e-o-orquestrador).
 
 O SDK nunca repete um POST. O 401 é a exceção: o token é renovado e a chamada repetida, porque o
 pedido foi recusado antes de ser processado.

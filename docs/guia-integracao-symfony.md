@@ -296,107 +296,82 @@ $sugerida = SugestaoDePara::sugerir($categoriaLocal->getNome(), $opcoes);
 - Sem de-para para algum item, o lançamento fica **bloqueado** com o motivo. Não use um padrão
   "parecido".
 
-## 7. Enviar sem duplicar: o registro de envio
+## 7. Enviar sem duplicar: o registro de envio e o `Orquestrador`
 
 A API **não tem idempotência**: a mesma `referencia_externa` enviada duas vezes cria dois lançamentos
-(testado). A única proteção é uma linha por lançamento no seu banco, com chave única.
+(testado). A única proteção é uma linha por lançamento no seu banco, com chave única, e um fluxo que
+nunca repete um POST sem conferir. O fluxo está pronto no pacote (`Envio\Orquestrador`, desde a
+v0.2.0); a aplicação implementa o registro e decide **o que** mandar.
 
 ```
 app_conta_azul_lancamento
   conexao_id, origem, origem_id                          UNIQUE (origem, origem_id)
-  referencia                                              ex. "caixa-123" (vai em referencia_externa)
-  situacao     pendente | enviando | lancado | baixado | bloqueado | erro | verificar
-  evento_id, parcela_id, baixa_id
-  tentativas, ultimo_erro, atualizado_em
+  referencia                                              ex. "fatura-45" (vai em referencia_externa)
+  situacao     pendente | enviando | lancado | baixado | bloqueado | erro | verificar | perdido | acao_manual
+  lancamento_id, parcela_id, baixa_id
+  ultimo_envio_em, tentativas, ultimo_erro, atualizado_em
 ```
 
-O fluxo de um lançamento (a rotina chama para cada linha pendente):
+A entidade implementa `Envio\RegistroEnvioInterface` (getters, `marcarEnviando()`,
+`registrarRemoto()`, `mudarSituacao()`), e um serviço implementa `Envio\GravadorEnvioInterface`
+(`gravar()` = `flush()` na hora):
 
 ```php
-use BetoCampoy\Champs\ContaAzulSdk\Dto\FiltroParcelas;
-use BetoCampoy\Champs\ContaAzulSdk\Exceptions\{ApiException, AuthenticationException, RateLimitException, ReautorizacaoNecessariaException, TransportException};
+use BetoCampoy\Champs\ContaAzulSdk\Envio\{GravadorEnvioInterface, Orquestrador, RegistroEnvioInterface, SituacaoEnvio};
 
-public function processar(Envio $envio, ContaAzulInterface $conta): void
+final class DoctrineGravadorEnvio implements GravadorEnvioInterface
 {
-    if ($envio->situacao === 'verificar') {
-        $this->verificar($envio, $conta);
-        return;
-    }
+    public function __construct(private readonly EntityManagerInterface $em) {}
 
-    if ($envio->eventoId === null) {
-        $lancamento = $this->montar($envio);          // pode marcar 'bloqueado' (falta de-para)
-        $envio->situacao = 'enviando';
-        $this->em->flush();                            // ANTES do POST
-
-        try {
-            $criado = $conta->criarLancamento($lancamento);
-        } catch (RateLimitException | AuthenticationException | ReautorizacaoNecessariaException $e) {
-            // 429, 401 persistente ou conexão caída: recusado antes de processar, nada foi criado.
-            $envio->situacao = 'pendente';
-            $this->em->flush();
-            throw $e;                                  // a rotina para ESTA conexão (passo 8)
-        } catch (TransportException $e) {              // rede: PODE ter sido criado
-            $envio->situacao = 'verificar';
-            $envio->ultimoErro = $e->getMessage();
-            $this->em->flush();
-            return;
-        } catch (ApiException $e) {
-            if ($e->isErroDoServidor()) {              // 5xx: PODE ter sido criado
-                $envio->situacao = 'verificar';
-            } else {                                   // 400 e outros 4xx: nada foi criado, repetir não adianta
-                $envio->situacao = 'erro';
-            }
-            $envio->ultimoErro = $e->getMessage();
-            $this->em->flush();
-            return;
-        }
-        $envio->eventoId = $criado->id;
-        $envio->parcelaId = $criado->parcela()->id;
-        $envio->situacao = 'lancado';
-        $this->em->flush();                            // logo depois do POST
-    }
-
-    if ($this->estaPago($envio) && $envio->baixaId === null) {
-        $baixa = $conta->baixar($envio->parcelaId, $this->montarBaixa($envio));
-        $envio->baixaId = $baixa->id;
-        $envio->situacao = 'baixado';
+    public function gravar(RegistroEnvioInterface $registro): void
+    {
         $this->em->flush();
     }
 }
 
-/** A resposta do POST se perdeu: procura antes de criar de novo. */
-private function verificar(Envio $envio, ContaAzulInterface $conta): void
+public function processar(Envio $envio, ContaAzulInterface $conta): void
 {
-    $vencimento = $envio->vencimento();
-    $achados = $conta->buscarParcelas($envio->tipo(), new FiltroParcelas($vencimento, $vencimento, descricao: $envio->descricao()));
-    foreach ($achados->itens as $item) {
-        $parcela = $conta->parcela($item->id);
-        if ($parcela->codigoReferencia === $envio->referencia) {
-            $envio->eventoId = $parcela->eventoId;
-            $envio->parcelaId = $parcela->id;
-            $envio->situacao = $parcela->isQuitada() ? 'baixado' : 'lancado';
-            $this->em->flush();
-            return;
-        }
+    $orquestrador = new Orquestrador($conta, $this->gravador);
+
+    $lancamento = $this->montar($envio);   // null + mudarSituacao(BLOQUEADO, motivo) se falta de-para
+    if ($lancamento === null) {
+        return;
     }
-    $envio->situacao = 'pendente';   // não existe lá: seguro criar
-    $this->em->flush();
+    if ($orquestrador->lancar($envio, $lancamento) !== SituacaoEnvio::LANCADO && $envio->getParcelaId() === null) {
+        return;                            // erro, verificar, ação manual: fica para a próxima rodada
+    }
+    if ($this->estaPago($envio)) {
+        $orquestrador->baixar($envio, $this->montarBaixa($envio));
+    }
 }
 ```
 
-Regras que valem para qualquer origem:
+O que o `Orquestrador` garante:
 
-- **`enviando` antes do POST, ids logo depois.** Um processo que morre no meio deixa `enviando`; a
-  rotina trata `enviando` antigo (mais de alguns minutos) como `verificar`.
-- **Nunca repita o POST às cegas** depois de rede/5xx. O SDK também não repete.
-- **Criado e não baixado é estado normal** (falha entre as duas chamadas): a próxima rodada só baixa.
+| Método | O que faz |
+|---|---|
+| `lancar($registro, $novoLancamento)` | Grava ENVIANDO **antes** do POST e os ids logo depois. Rede ou 5xx → VERIFICAR. ENVIANDO/VERIFICAR conferem antes de criar de novo. Já tem parcela → não faz nada |
+| `verificar($registro, $criterio)` | Busca pelo vencimento e valor, confere o `codigo_referencia` de cada candidata. Um → LANCADO/BAIXADO com os ids; mais de um → ACAO_MANUAL; nenhum → PENDENTE (depois da carência, 10 min por padrão) |
+| `baixar($registro, $novaBaixa)` | Lê a parcela antes: uma baixa cuja resposta se perdeu é reconhecida, sem segunda baixa |
+| `alterar($registro, fn (Parcela $p) => ?AlteracaoParcela)` | Lê a parcela (versão atual) e aplica a alteração montada; `null` = nada a mudar |
+| `cancelar($registro, $data, ?$criterio)` | Exclui a baixa e marca o aberto como perda. Nunca criado → só PERDIDO |
+
+Erros, em qualquer método:
+
+- 400 e outros 4xx → ERRO, com a mensagem do Conta Azul (`ultimo_erro`). Chamar de novo depois de
+  corrigir a causa.
+- 404 numa parcela que já existia → ACAO_MANUAL (apagada no Conta Azul).
+- 429, 401 persistente, conexão caída: o pedido não foi processado. O registro volta para onde
+  estava e a exceção **sobe**: a rotina para aquela conexão (passo 8).
+
+Regras que continuam com a aplicação:
+
+- **A chave única** (origem, origem_id): é ela que impede dois registros para o mesmo lançamento.
+- **Uma rotina por conexão de cada vez** (trava), para dois processos não mexerem no mesmo registro.
 - `referencia_externa` aparece para o usuário do Conta Azul: use algo legível e sem nome interno do
   sistema (no MEMOD, `caixa-123`, `fatura-45`).
-- Cancelado do seu lado depois de enviado: `excluirBaixa()` (se houver) e
-  `alterarParcela($id, AlteracaoParcela::perda($parcela->versao, $data, $valor))`. A perda vai
-  **sozinha** no pedido.
-- Mudou algo depois de enviado (vencimento, forma): `alterarParcela()` com a `versao` atual
-  (`AlteracaoParcela::novoVencimento($conta->parcela($id), $data)`).
+- Mudou algo depois de enviado (vencimento, valor): guarde um hash do conteúdo e chame `alterar()`
+  quando ele mudar.
 - Dinheiro como string com ponto (`'99.90'`). O SDK soma em centavos e recusa o que a API recusaria
   (rateio ≠ total, categoria repetida). Para várias linhas na mesma categoria, `Rateio::agrupar()`
   (já embutido em `NovoLancamento::aVista()`).

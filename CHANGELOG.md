@@ -1,6 +1,17 @@
 # Changelog
 
-## [Não publicado]
+## [0.2.0]
+
+### Adicionado
+- `Envio\Orquestrador`: lançar, conferir, baixar, alterar e cancelar sem duplicar, sobre um registro
+  da aplicação (`Envio\RegistroEnvioInterface` + `Envio\GravadorEnvioInterface`). ENVIANDO gravado
+  antes do POST; rede/5xx → VERIFICAR (confere pela busca + `codigo_referencia`, com carência antes de
+  concluir que não foi criado); 4xx → ERRO; 404 de parcela → ACAO_MANUAL; 429 e conexão caída sobem
+  com o registro de volta à situação anterior. Baixa, alteração e cancelamento leem a parcela antes.
+- `Envio\SituacaoEnvio` e `Envio\CriterioBusca`.
+- `Testing\RegistroEnvioEmMemoria`.
+
+## [0.1.0]
 
 ### Adicionado
 - `ContaAzulOAuth`: URL de autorização, troca do código, renovação e revogação
